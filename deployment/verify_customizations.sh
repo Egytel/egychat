@@ -92,9 +92,13 @@ file_differs_from_upstream public/brand-assets/logo_dark.svg "Hatif logo_dark.sv
 file_differs_from_upstream public/favicon-32x32.png "favicon-32x32.png is the Hatif mark"
 file_differs_from_upstream public/apple-icon-180x180.png "apple-icon-180x180.png is the Hatif mark"
 grep_present public/manifest.json 'Hatif' "manifest.json names Hatif"
-grep_present app/views/installation/onboarding/index.html.erb 'SuperAdmin | Hatif' "onboarding page title is branded"
-grep_present app/views/super_admin/devise/sessions/new.html.erb 'SuperAdmin | Hatif' "super admin sign-in title is branded"
-grep_present app/views/installation/onboarding/index.html.erb 'Welcome to Hatif' "onboarding greeting is branded"
+# v4.19 moved the Super Admin page title, logo alt and sidebar name into shared partials;
+# branding there is what keeps every super admin screen (and the sign-in/onboarding pages)
+# from showing upstream's name.
+grep_present app/views/super_admin/application/_standalone.html.erb 'SuperAdmin | Hatif' "super admin shell title is branded"
+grep_present app/views/super_admin/application/_standalone.html.erb 'alt="Hatif"' "super admin shell logo alt is branded"
+grep_present app/views/super_admin/application/_brand.html.erb 'link_to "Hatif"' "super admin sidebar name is Hatif"
+grep_present app/views/super_admin/settings/show.html.erb 'info@egytelecoms.com' "super admin settings contact is Egytelecoms"
 
 echo "== No user-facing 'Chatwoot' left in the dashboard locale =="
 if [ -f deployment/brand_sweep.py ]; then

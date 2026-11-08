@@ -382,14 +382,14 @@ else
   fi
 fi
 
-log "Re-applying the brand rule to dashboard strings upstream added"
+log "Re-applying the brand rule to strings upstream added (dashboard locale + super admin shell)"
 rails_ 'python3 deployment/brand_sweep.py'
 rails_ 'python3 deployment/brand_sweep.py --apply'
 if ! git_ diff --quiet; then
-  git_ add -u -- app/javascript/dashboard/i18n/locale/en
+  git_ add -u -- app/javascript/dashboard/i18n/locale/en app/views/super_admin config/locales/en.yml
   git_ commit --no-verify -m "$BRAND_SWEEP_MSG"
 else
-  echo "No new Chatwoot strings in the dashboard locale."
+  echo "No new Chatwoot strings in the dashboard locale or the super admin shell."
 fi
 
 # ==============================================================================

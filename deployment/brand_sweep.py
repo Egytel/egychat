@@ -59,4 +59,59 @@ for name in sorted(os.listdir(LOCALE_DIR)):
     if skipped:
         print(f"  {name}: lines without a key/value separator left alone: {skipped}")
 
+# The Super Admin shell is upstream's design but our brand. v4.19 moved its page title, the
+# logo alt text, the sidebar name and the support address into shared partials and locale
+# keys, which the JSON pass above cannot reach. Exact anchors only: an anchor that is gone
+# is reported here, and verify_customizations.sh fails the align gate on the final tree, so
+# a silent branding loss never reaches the services.
+SHELL_RULES = [
+    (
+        "app/views/super_admin/application/_standalone.html.erb",
+        [
+            ("<title>SuperAdmin | Chatwoot</title>", "<title>SuperAdmin | Hatif</title>"),
+            ('alt="Chatwoot"', 'alt="Hatif"'),
+        ],
+    ),
+    (
+        "app/views/super_admin/application/_brand.html.erb",
+        [('link_to "Chatwoot"', 'link_to "Hatif"')],
+    ),
+    (
+        "app/views/super_admin/settings/show.html.erb",
+        [("sales@chatwoot.com", "info@egytelecoms.com")],
+    ),
+    (
+        "config/locales/en.yml",
+        [
+            (
+                "Unauthorized premium changes detected in Chatwoot.",
+                "Unauthorized premium changes detected in Hatif.",
+            )
+        ],
+    ),
+]
+
+for rel, rules in SHELL_RULES:
+    path = os.path.join(ROOT, rel)
+    if not os.path.isfile(path):
+        print(f"  {rel}: missing (upstream may have renamed it) - brand not re-applied")
+        continue
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    hits = 0
+    for old, new in rules:
+        found = text.count(old)
+        if not found:
+            if new not in text:
+                print(f"  {rel}: anchor not found: {old!r}")
+            continue
+        text = text.replace(old, new)
+        hits += found
+    if hits:
+        total += hits
+        print(f"{rel}: {hits} brand anchor(s)")
+        if APPLY:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
 print(f"total: {total} occurrence(s) | mode: {'APPLIED' if APPLY else 'DRY RUN'}")

@@ -9,10 +9,15 @@ are unioned, and files the fork deliberately trims keep our side.
 A conflicted path with no policy ABORTS the run: the script never guesses.
 
 Strategies (per path, in POLICY):
-  theirs       - upstream's side verbatim
-  theirs_brand - upstream's side, then the brand rule (standalone "Chatwoot" -> "Hatif")
-  ours         - keep our side
-  union        - composed from parts, each of which may be "ours", "theirs" or literal text
+  theirs        - upstream's side verbatim
+  theirs_brand  - upstream's side, then the brand rule (standalone "Chatwoot" -> "Hatif")
+  theirs_insert - upstream's side, with fork lines inserted after the first line matching
+                  "insert_after" (for a fork panel that lives inside an upstream one)
+  ours          - keep our side
+  union         - composed from parts, each of which may be "ours", "theirs" or literal text
+
+Any entry may also carry "replace": [[old, new], ...], literal replacements applied to the
+resolved lines - use it for brand values the word rule cannot reach (an e-mail address).
 
 Usage:
   align_conflicts.py            # dry run: report what each conflicted file would get
@@ -49,13 +54,30 @@ POLICY = {
         "blank_before": [r"^\s*def\s"],
     },
     "app/controllers/super_admin/app_configs_controller.rb": {
-        "strategy": "union",
-        "parts": [
-            {"src": "ours"},
-            {"src": "text", "value": "  ].freeze"},
-            {"src": "theirs"},
+        # upstream reworks the captain keys; our only addition here is the softphone group
+        "strategy": "theirs_insert",
+        "insert_from_ours": [r"'softphone' =>"],
+        "terminate_before_insert": True,
+    },
+    # --- v4.19 rebuilt the Super Admin shell (sidebar, tabs, i18n text) ---------------
+    # Upstream's layout wins; only the brand values we own are re-applied on top of it.
+    "app/views/super_admin/application/_navigation.html.erb": {"strategy": "theirs"},
+    "app/views/super_admin/settings/show.html.erb": {
+        "strategy": "theirs",
+        "replace": [["sales@chatwoot.com", "info@egytelecoms.com"]],
+    },
+    # The per-account softphone pairing stays a card above the maintenance actions.
+    "app/views/super_admin/accounts/show.html.erb": {
+        "strategy": "theirs_insert",
+        "insert_after": r'id="panel-maintenance"',
+        "insert": [
+            '  <div class="rounded-xl border border-n-weak bg-n-solid-1 mt-6">',
+            '    <%= render "softphone_connection", page: page %>',
+            '  </div>',
         ],
     },
+    # db/schema.rb follows the database: take upstream's dump, db:migrate rewrites it.
+    "db/schema.rb": {"strategy": "theirs"},
 }
 
 
@@ -126,12 +148,35 @@ def brand(lines):
 def apply_policy(entry, ours, theirs):
     strategy = entry["strategy"]
     if strategy == "theirs":
-        return list(theirs)
-    if strategy == "theirs_brand":
-        return brand(theirs)
-    if strategy == "ours":
-        return list(ours)
-    if strategy == "union":
+        out = list(theirs)
+    elif strategy == "theirs_brand":
+        out = brand(theirs)
+    elif strategy == "ours":
+        out = list(ours)
+    elif strategy == "theirs_insert":
+        out = list(theirs)
+        insert = list(entry.get("insert", []))
+        selectors = entry.get("insert_from_ours", [])
+        if selectors:
+            insert += [line for line in ours
+                       if any(re.search(selector, line) for selector in selectors)]
+        anchor = entry.get("insert_after")
+        if anchor:
+            for index, line in enumerate(out):
+                if re.search(anchor, line):
+                    position = index + 1
+                    break
+            else:
+                raise ValueError(f"insert anchor not found: {anchor}")
+        else:
+            position = len(out)
+        # Appending a hash entry to upstream's literal needs its last line terminated.
+        if insert and entry.get("terminate_before_insert") and position > 0:
+            previous = out[position - 1]
+            if previous.strip() and not previous.rstrip().endswith(","):
+                out[position - 1] = previous.rstrip() + ","
+        out[position:position] = insert
+    elif strategy == "union":
         out = []
         for part in entry["parts"]:
             src = part["src"]
@@ -148,8 +193,12 @@ def apply_policy(entry, ours, theirs):
                     final.append("")
                 final.append(line)
             out = final
-        return out
-    raise ValueError(f"unknown strategy: {strategy}")
+    else:
+        raise ValueError(f"unknown strategy: {strategy}")
+
+    for old, new in entry.get("replace", []):
+        out = [line.replace(old, new) for line in out]
+    return out
 
 
 def resolve_file(path, entry, apply_changes):
@@ -204,16 +253,35 @@ def self_test():
          ["  attr_reader :registration_error", "", "  def initialize(channel, waba_id = nil, access_token = nil, is_coexistence: nil)"],
          ["  include Whatsapp::WebhookManagedExternally", "  attr_reader :registration_error", "",
           "  def initialize(channel, waba_id = nil, access_token = nil, is_coexistence: nil)"]),
-        ("union controller", POLICY["app/controllers/super_admin/app_configs_controller.rb"],
-         ["  WHATSAPP_EMBEDDED_CONFIG_KEYS = %w[", "    WHATSAPP_WEBHOOK_MANAGED_EXTERNALLY"],
-         ["  SHOPIFY_CONFIGS = %w[", "    ENABLE_SHOPIFY_INTEGRATION"],
-         ["  WHATSAPP_EMBEDDED_CONFIG_KEYS = %w[", "    WHATSAPP_WEBHOOK_MANAGED_EXTERNALLY",
-          "  ].freeze", "  SHOPIFY_CONFIGS = %w[", "    ENABLE_SHOPIFY_INTEGRATION"]),
+        ("theirs_insert_from_ours controller",
+         POLICY["app/controllers/super_admin/app_configs_controller.rb"],
+         ["      'captain' => %w[CAPTAIN_OPEN_AI_API_KEY],", "      'softphone' => SOFTPHONE_CONFIGS"],
+         ["      'captain' => %w[CAPTAIN_OPEN_AI_API_KEY", "                      CAPTAIN_OPENROUTER_API_KEY]"],
+         ["      'captain' => %w[CAPTAIN_OPEN_AI_API_KEY", "                      CAPTAIN_OPENROUTER_API_KEY],",
+          "      'softphone' => SOFTPHONE_CONFIGS"]),
         ("brand word boundary", {"strategy": "theirs_brand"},
          [], ['"UPDATE_CHATWOOT": "An update {latestChatwootVersion} for Hatif is available."',
               '"X": "not a problem with Chatwoot."'],
          ['"UPDATE_CHATWOOT": "An update {latestChatwootVersion} for Hatif is available."',
           '"X": "not a problem with Hatif."']),
+        ("theirs_insert inside upstream panel", POLICY["app/views/super_admin/accounts/show.html.erb"],
+         ['  <%= render partial: "softphone_connection", locals: { page: page } %>'],
+         ['<div role="tabpanel" id="panel-maintenance" data-tab-panel="maintenance">',
+          '  <div class="rounded-xl border">',
+          '    <%= render "seed_data", page: page %>',
+          '  </div>',
+          '</div>'],
+         ['<div role="tabpanel" id="panel-maintenance" data-tab-panel="maintenance">',
+          '  <div class="rounded-xl border border-n-weak bg-n-solid-1 mt-6">',
+          '    <%= render "softphone_connection", page: page %>',
+          '  </div>',
+          '  <div class="rounded-xl border">',
+          '    <%= render "seed_data", page: page %>',
+          '  </div>',
+          '</div>']),
+        ("theirs_with_replace e-mail", POLICY["app/views/super_admin/settings/show.html.erb"],
+         [], ['    <%= t("super_admin.settings.contact_for_help") %> <span>sales@chatwoot.com</span>'],
+         ['    <%= t("super_admin.settings.contact_for_help") %> <span>info@egytelecoms.com</span>']),
     ]
     failures = 0
     for name, entry, ours, theirs, expected in fixtures:
