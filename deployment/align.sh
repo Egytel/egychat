@@ -416,17 +416,23 @@ fi
 # ==============================================================================
 log "4/6 Installing Ruby and JS dependencies"
 rails_ 'bundle install'
-rails_ 'pnpm install'
-
-log "5/6 Running database migrations"
-rails_ 'RAILS_ENV=production POSTGRES_STATEMENT_TIMEOUT=600s bundle exec rails db:migrate'
+# corepack runs the pnpm version package.json pins (packageManager); a plain `pnpm` on the
+# box is newer than that pin and, on a node_modules tree built by the pinned one, stops at
+# an interactive "remove and reinstall from scratch?" prompt - which silently leaves the
+# install half-done. CI=true keeps it non-interactive and frozen to the lockfile.
+rails_ 'CI=true corepack pnpm install'
 
 log "Rebuilding the front end (so branding takes effect)"
 # DISABLED (validated 2026-09-27): assets:precompile also regenerates the sprockets
 # public/assets tree this fork deliberately pruned, and it bundles the widget SDK.
 # rails_ 'RAILS_ENV=production NODE_OPTIONS="--max-old-space-size=4096 --openssl-legacy-provider" bundle exec rails assets:precompile'
-rails_ 'pnpm run build:sdk'
+rails_ 'corepack pnpm run build:sdk'
 rails_ 'RAILS_ENV=production NODE_OPTIONS="--max-old-space-size=4096" bin/vite build'
+
+log "5/6 Running database migrations"
+# After the build, not before: a failed front-end build must leave the database (and so the
+# running app) on the schema its code expects.
+rails_ 'RAILS_ENV=production POSTGRES_STATEMENT_TIMEOUT=600s bundle exec rails db:migrate'
 
 # ==============================================================================
 # 5. Restart + smoke test
