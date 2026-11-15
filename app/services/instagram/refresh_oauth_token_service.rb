@@ -55,7 +55,12 @@ class Instagram::RefreshOauthTokenService
       access_token: channel[:access_token]
     }
 
-    response = HTTParty.get(endpoint, query: params, headers: { 'Accept' => 'application/json' })
+    response = HTTParty.post(
+      endpoint,
+      body: params,
+      headers: { 'Accept' => 'application/json', 'Content-Type' => 'application/x-www-form-urlencoded' }
+    )
+    response = HTTParty.get(endpoint, query: params, headers: { 'Accept' => 'application/json' }) unless response.success?
 
     unless response.success?
       Rails.logger.error "Failed to refresh Instagram token: #{response.body}"

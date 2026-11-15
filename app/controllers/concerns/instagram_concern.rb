@@ -42,11 +42,7 @@ module InstagramConcern
   end
 
   def make_api_request(endpoint, params, error_prefix)
-    response = HTTParty.get(
-      endpoint,
-      query: params,
-      headers: { 'Accept' => 'application/json' }
-    )
+    response = instagram_token_request(endpoint, params)
 
     unless response.success?
       Rails.logger.error "#{error_prefix}. Status: #{response.code}, Body: #{response.body}"
@@ -60,6 +56,19 @@ module InstagramConcern
       Rails.logger.error "Invalid JSON response: #{response.body}"
       raise e
     end
+  end
+
+  # Meta rejects GET on the Instagram token endpoints ("Unsupported request -
+  # method type: get"). Try POST first, then fall back to the legacy GET call.
+  def instagram_token_request(endpoint, params)
+    response = HTTParty.post(
+      endpoint,
+      body: params,
+      headers: { 'Accept' => 'application/json', 'Content-Type' => 'application/x-www-form-urlencoded' }
+    )
+    return response if response.success?
+
+    HTTParty.get(endpoint, query: params, headers: { 'Accept' => 'application/json' })
   end
 
   def base_url
