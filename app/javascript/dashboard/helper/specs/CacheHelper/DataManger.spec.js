@@ -1,5 +1,6 @@
 import { openDB, deleteDB } from 'idb';
 import { DataManager } from '../../CacheHelper/DataManager';
+import { DATA_VERSION } from '../../CacheHelper/version';
 
 describe('DataManager', () => {
   const accountId = 'test-account';
@@ -65,6 +66,69 @@ describe('DataManager', () => {
       ]);
       expect(await legacyManager.getCacheKey('label')).toBe('label-key');
       legacyManager.db.close();
+    });
+  });
+
+  describe('initDb when another tab holds an older schema', () => {
+    const blockedAccountId = 'blocked-account';
+    const dbName = `cw-store-${blockedAccountId}`;
+    let staleTab;
+
+    beforeAll(async () => {
+      await deleteDB(dbName);
+
+      // A tab left open across a deploy: the same database as it shipped the day before,
+      // a lower version, and a connection nobody closes
+      staleTab = await openDB(dbName, 1, {
+        upgrade(db) {
+          db.createObjectStore('cache-keys');
+          db.createObjectStore('inbox', { keyPath: 'id' });
+          db.createObjectStore('label', { keyPath: 'id' });
+          db.createObjectStore('team', { keyPath: 'id' });
+          db.createObjectStore('canned_response', { keyPath: 'id' });
+        },
+      });
+    });
+
+    afterAll(() => {
+      staleTab.close();
+    });
+
+    it('rejects instead of hanging, so the caller can fall back to the network', async () => {
+      const manager = new DataManager(blockedAccountId);
+
+      await expect(
+        Promise.race([
+          manager.initDb(),
+          new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('initDb() never settled')), 4500);
+          }),
+        ])
+      ).rejects.toThrow(/blocked by another tab|did not complete/i);
+
+      // Nothing adopted the blocked open, so the caller stays on the network fallback
+      expect(manager.db).toBeNull();
+    });
+
+    it('answers later callers immediately instead of queueing another doomed open', async () => {
+      // The inboxes list, labels and teams are separate clients with their own DataManager;
+      // the second one used to queue behind the first blocked open and hang the same way.
+      const manager = new DataManager(blockedAccountId);
+      const startedAt = Date.now();
+
+      await expect(manager.initDb()).rejects.toThrow(/blocked by another tab/i);
+      expect(Date.now() - startedAt).toBeLessThan(500);
+    });
+
+    it('upgrades normally once nothing older is in the way', async () => {
+      const freshAccountId = 'fresh-account';
+      const freshDbName = `cw-store-${freshAccountId}`;
+      await deleteDB(freshDbName);
+
+      const manager = new DataManager(freshAccountId);
+      const db = await manager.initDb();
+      expect(db.version).toBe(DATA_VERSION);
+      db.close();
     });
   });
 

@@ -1,6 +1,18 @@
 import { openDB } from 'idb';
 import { DATA_VERSION, INBOX_CACHE_INVALIDATION_VERSION } from './version';
 
+// A tab that is still open from before a schema bump holds this database at an older version.
+// An open that has to upgrade past such a connection is blocked: it neither resolves nor rejects,
+// so awaiting it stalls the caller forever - the inboxes, labels and teams stores never load and
+// nothing ever reaches the network.
+//
+// Chrome also fires `blocked` only for the first open that queues the upgrade; a second open for
+// the same database waits behind that request and never hears anything. So the open is bounded by
+// a timeout as well, and the database is remembered as blocked for the life of the page: every
+// caller after that stays on the network fallback instead of queueing another doomed open.
+const OPEN_TIMEOUT_MS = 3000;
+const blockedDatabases = new Set();
+
 export class DataManager {
   constructor(accountId) {
     this.modelsToSync = ['inbox', 'label', 'team', 'canned_response'];
@@ -11,7 +23,19 @@ export class DataManager {
   async initDb() {
     if (this.db) return this.db;
     const dbName = `cw-store-${this.accountId}`;
-    this.db = await openDB(`cw-store-${this.accountId}`, DATA_VERSION, {
+
+    if (blockedDatabases.has(dbName)) {
+      throw new Error(
+        `Opening ${dbName} is blocked by another tab holding an older version`
+      );
+    }
+
+    let rejectBlocked;
+    const blockedByAnotherTab = new Promise((_, reject) => {
+      rejectBlocked = reject;
+    });
+
+    const opening = openDB(dbName, DATA_VERSION, {
       upgrade(db, oldVersion, _newVersion, transaction) {
         const shouldInvalidateInboxCache =
           oldVersion > 0 && oldVersion < INBOX_CACHE_INVALIDATION_VERSION;
@@ -34,7 +58,51 @@ export class DataManager {
         createStore('team', { keyPath: 'id' });
         createStore('canned_response', { keyPath: 'id' });
       },
+      blocked() {
+        rejectBlocked(
+          new Error(
+            `Opening ${dbName} is blocked by another tab holding an older version`
+          )
+        );
+      },
+      // A newer tab is waiting to upgrade and this connection is in its way: step aside so
+      // that upgrade can proceed instead of stalling that tab the same way.
+      blocking() {
+        opening.then(db => db.close());
+      },
     });
+
+    let timeout;
+    const neverOpened = new Promise((_, reject) => {
+      timeout = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `Opening ${dbName} did not complete within ${OPEN_TIMEOUT_MS}ms, another tab is holding an older version`
+            )
+          ),
+        OPEN_TIMEOUT_MS
+      );
+    });
+
+    try {
+      this.db = await Promise.race([opening, blockedByAnotherTab, neverOpened]);
+    } catch (error) {
+      blockedDatabases.add(dbName);
+
+      // A blocked open stays pending in the background; if the other tab eventually closes
+      // and it goes through, close that connection too - nothing adopted it, and leaving it
+      // open would block the next upgrade.
+      opening.then(
+        db => {
+          if (this.db !== db) db.close();
+        },
+        () => {}
+      );
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
 
     // Store the database name in LocalStorage
     const dbNames = JSON.parse(localStorage.getItem('cw-idb-names') || '[]');
