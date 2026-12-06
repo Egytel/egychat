@@ -499,7 +499,8 @@ describe Whatsapp::Providers::WhatsappCloudService do
         expect(whatsapp_channel.reload.message_templates_last_updated).not_to eq(timstamp)
       end
 
-      it 'does not bump the inbox cache key when no templates are returned' do
+      it 'does not bump the inbox cache key when no templates are returned and none were stored' do
+        whatsapp_channel.update_columns(message_templates: [])
         stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates')
           .with(headers: { 'Authorization' => 'Bearer test_key' })
           .to_return(status: 200, headers: response_headers, body: { data: [] }.to_json)
@@ -516,6 +517,68 @@ describe Whatsapp::Providers::WhatsappCloudService do
         timstamp = whatsapp_channel.reload.message_templates_last_updated
         subject.sync_templates
         expect(whatsapp_channel.reload.message_templates_last_updated).not_to eq(timstamp)
+      end
+
+      it 'keeps the last known templates when the request fails' do
+        whatsapp_channel.update_columns(message_templates: [{ id: 'stale', name: 'stale_template' }])
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(status: 401)
+
+        subject.sync_templates
+
+        expect(whatsapp_channel.reload.message_templates).to eq([{ 'id' => 'stale', 'name' => 'stale_template' }])
+      end
+
+      it 'clears stored templates when Meta answers with an empty list' do
+        whatsapp_channel.update_columns(message_templates: [{ id: 'deleted', name: 'deleted_template' }])
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(status: 200, headers: response_headers, body: { data: [] }.to_json)
+
+        expect(whatsapp_channel.account).to receive(:update_cache_key).with('inbox').and_call_original
+        subject.sync_templates
+
+        expect(whatsapp_channel.reload.message_templates).to eq([])
+      end
+
+      it 'keeps the last known templates when a pagination page fails mid-walk' do
+        whatsapp_channel.update_columns(message_templates: [{ id: 'stale', name: 'stale_template' }])
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(
+            status: 200,
+            headers: response_headers,
+            body: { data: [{ id: '1', name: 'first' }], paging: { cursors: { after: 'cursor-1' } } }.to_json
+          )
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates?after=cursor-1')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(status: 500)
+
+        subject.sync_templates
+
+        expect(whatsapp_channel.reload.message_templates).to eq([{ 'id' => 'stale', 'name' => 'stale_template' }])
+      end
+
+      it 'stops walking pages when Meta returns the same cursor twice' do
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(
+            status: 200,
+            headers: response_headers,
+            body: { data: [{ id: '1', name: 'first' }], paging: { cursors: { after: 'cursor-1' } } }.to_json
+          )
+        stub_request(:get, 'https://graph.facebook.com/v14.0/123456789/message_templates?after=cursor-1')
+          .with(headers: { 'Authorization' => 'Bearer test_key' })
+          .to_return(
+            status: 200,
+            headers: response_headers,
+            body: { data: [{ id: '2', name: 'second' }], paging: { cursors: { after: 'cursor-1' } } }.to_json
+          )
+
+        subject.sync_templates
+
+        expect(whatsapp_channel.reload.message_templates.pluck('name')).to eq(%w[first second])
       end
     end
   end

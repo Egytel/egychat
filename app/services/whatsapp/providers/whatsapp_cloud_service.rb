@@ -35,13 +35,19 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def sync_templates
     # ensuring that channels with wrong provider config wouldn't keep trying to sync templates
     whatsapp_channel.mark_message_templates_updated
-    return if (templates = fetch_whatsapp_templates).blank?
+    templates = fetch_whatsapp_templates
+    # nil means the Graph call failed: keep the last known good list instead of wiping it
+    return if templates.nil?
 
+    stored = whatsapp_channel.message_templates.is_a?(Array) ? whatsapp_channel.message_templates : []
     # update_columns skips touch, so bump the cache key ourselves; only if templates changed
-    whatsapp_channel.account.update_cache_key('inbox') if templates != whatsapp_channel.message_templates
+    whatsapp_channel.account.update_cache_key('inbox') if templates != stored
     # rubocop:disable Rails/SkipsModelValidations
     whatsapp_channel.update_columns(message_templates: templates, message_templates_last_updated: Time.current)
     # rubocop:enable Rails/SkipsModelValidations
+    # An empty list is a real answer (the WABA has no templates), not a silent failure; log it so triage can tell them apart.
+    Rails.logger.info "[WHATSAPP] Template sync account=#{whatsapp_channel.account_id} " \
+                      "inbox #{whatsapp_channel.inbox&.id}: #{templates.size} template(s)"
   end
 
   def fetch_whatsapp_templates(after: nil)
@@ -51,14 +57,16 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     unless response.success?
       Rails.logger.warn "[WHATSAPP] Template sync failed for account #{whatsapp_channel.account_id} " \
                         "inbox #{whatsapp_channel.inbox&.id}: #{response.code} #{error_message(response)}"
-      return []
+      return nil
     end
 
+    templates = Array(response['data'])
     next_cursor = response.dig('paging', 'cursors', 'after')
+    # A repeated cursor would loop forever; stop on a page that does not advance.
+    return templates if next_cursor.blank? || next_cursor == after
 
-    return response['data'] + fetch_whatsapp_templates(after: next_cursor) if next_cursor.present?
-
-    response['data']
+    rest = fetch_whatsapp_templates(after: next_cursor)
+    rest.nil? ? nil : templates + rest
   end
 
   def validate_provider_config?
